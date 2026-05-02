@@ -1,0 +1,12 @@
+{
+  "name": "MedVault",
+  "description": "A secure, mobile-first digital health record system for patients to store records and share them with doctors via QR codes.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "Medical Record Management",
+    "QR Code Sharing",
+    "Secure Document Storage"
+  ]
+}

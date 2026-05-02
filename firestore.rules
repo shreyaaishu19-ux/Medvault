@@ -1,0 +1,107 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Functions ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Identity Roles
+    function getRole(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.role;
+    }
+
+    function isDoctor() {
+      return getRole(request.auth.uid) == 'doctor';
+    }
+
+    function isPatientShared(patientId) {
+      let patient = get(/databases/$(database)/documents/users/$(patientId));
+      return patient.data.get('isSharingEnabled', false) == true;
+    }
+
+    // --- Entity Validation Blueprints ---
+    
+    function isValidUser(data) {
+      return data.keys().hasAll(['id', 'role', 'name', 'email']) &&
+             data.id is string && data.id.size() <= 128 &&
+             data.role in ['patient', 'doctor'] &&
+             data.name is string && data.name.size() <= 100 &&
+             data.email is string && data.email.size() <= 100 &&
+             (!data.keys().contains('age') || data.age is number || data.age is string || data.age == null) &&
+             (!data.keys().contains('gender') || data.gender is string) &&
+             (!data.keys().contains('bloodGroup') || data.bloodGroup is string) &&
+             (!data.keys().contains('address') || data.address is string) &&
+             (!data.keys().contains('degree') || data.degree is string) &&
+             (!data.keys().contains('onboarded') || data.onboarded is bool) &&
+             (!data.keys().contains('isSharingEnabled') || data.isSharingEnabled is bool);
+    }
+
+    function isValidRecord(data) {
+      return data.keys().hasAll(['patientId', 'fileURL', 'type', 'createdAt']) &&
+             data.patientId is string && data.patientId.size() <= 128 &&
+             data.fileURL is string && data.fileURL.size() <= 1000 &&
+             data.type in ['prescription', 'report'] &&
+             data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || (
+        isSignedIn() && isDoctor() && existing().role == 'patient' && existing().get('isSharingEnabled', false) == true
+      );
+      
+      allow list: if isSignedIn() && isDoctor() && resource.data.role == 'patient' && resource.data.get('isSharingEnabled', false) == true;
+
+      allow create: if isOwner(userId) && 
+                      isValidUser(incoming()) && 
+                      incoming().id == request.auth.uid;
+      
+      allow update: if isOwner(userId) && isValidUser(incoming()) && (
+        incoming().role == existing().role &&
+        incoming().id == existing().id &&
+        (
+          (existing().role == 'patient' && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'age', 'gender', 'bloodGroup', 'address', 'isSharingEnabled', 'onboarded'])) ||
+          (existing().role == 'doctor' && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'degree', 'onboarded']))
+        )
+      );
+    }
+
+    match /records/{recordId} {
+      allow get: if isSignedIn() && (isOwner(existing().patientId) || (isDoctor() && isPatientShared(existing().patientId)));
+      
+      allow list: if isSignedIn() && (
+        isOwner(resource.data.patientId) || 
+        (isDoctor() && isPatientShared(resource.data.patientId))
+      );
+
+      allow create: if isSignedIn() && isOwner(incoming().patientId) && 
+                      isValidRecord(incoming()) &&
+                      incoming().createdAt == request.time;
+      
+      allow delete: if isSignedIn() && isOwner(existing().patientId);
+    }
+  }
+}
